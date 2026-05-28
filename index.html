@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="hi">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>ReelMagic ⚡ AI Video Creator</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.2/babel.min.js"></script>
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@700;900&display=swap" rel="stylesheet"/>
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#080810;color:#f0eaff;font-family:Georgia,serif;overflow-x:hidden}
+::-webkit-scrollbar{width:5px}::-webkit-scrollbar-track{background:#111}::-webkit-scrollbar-thumb{background:#444;border-radius:3px}
+@keyframes pulse{0%,100%{opacity:1}50%{opacity:.5}}
+@keyframes spin{from{transform:rotate(0)}to{transform:rotate(360deg)}}
+@keyframes float{0%,100%{transform:translateY(0)}50%{transform:translateY(-8px)}}
+@keyframes reveal{from{opacity:0;transform:translateY(20px)}to{opacity:1;transform:translateY(0)}}
+@keyframes glow{0%,100%{box-shadow:0 0 20px #ff6b0044}50%{box-shadow:0 0 40px #ff6b0088}}
+.btn-main:active{transform:scale(.97)}
+input[type=range]{accent-color:#00cc88;width:100%;cursor:pointer}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const{useState,useRef,useEffect,useCallback}=React;
+
+const CATEGORY_KEYWORDS={
+  devotional:["shiv","hanuman","krishna","ram","durga","ganesh","mantra","pooja","bhajan","aarti","temple","devi","dev","bhakti","puja","prayer","god","goddess","vishnu","lakshmi","saraswati","kali","gita","mahabharat","ramayan"],
+  news:["news","breaking","today","latest","current","report","update","event","politics","election","government","minister","parliament"],
+  education:["history","science","math","learn","study","gk","general knowledge","class","school","college","explain","what is","how does","why"],
+  motivation:["success","motivat","inspir","goal","dream","achieve","life","tip","habit","mindset","positive","confidence","fear","courage"],
+  health:["health","yoga","ayurveda","fitness","diet","exercise","weight","body","disease","remedy","medicine","mental","stress","sleep"],
+  cooking:["recipe","cook","food","dish","restaurant","eat","taste","ingredient","kitchen","masala","dal","sabzi","biryani","roti","paneer"],
+  business:["business","money","finance","invest","startup","profit","earn","income","marketing","sales","entrepreneur","trade","stock","crypto"],
+  entertainment:["movie","film","song","music","dance","celebrity","bollywood","cricket","sport","game","fun","fact","story","comedy","drama"],
+};
+
+function detectCategory(topic){
+  const lower=topic.toLowerCase();
+  for(const[cat,kws]of Object.entries(CATEGORY_KEYWORDS)){
+    if(kws.some(k=>lower.includes(k)))return cat;
+  }
+  return"motivation";
+}
+
+const CAT_META={
+  devotional:{emoji:"🕉️",color:"#ff6b00",bg:"#1a0800"},
+  news:{emoji:"📰",color:"#0099ff",bg:"#00081a"},
+  education:{emoji:"📚",color:"#00cc88",bg:"#001a0e"},
+  motivation:{emoji:"💪",color:"#ff3366",bg:"#1a0010"},
+  health:{emoji:"🏥",color:"#00ddaa",bg:"#001a14"},
+  cooking:{emoji:"🍳",color:"#ff8800",bg:"#1a0900"},
+  business:{emoji:"💰",color:"#ffcc00",bg:"#1a1400"},
+  entertainment:{emoji:"🎭",color:"#cc00ff",bg:"#0d0020"},
+};
+
+function imgUrl(prompt,seed){
+  return`https://image.pollinations.ai/prompt/${encodeURIComponent(prompt+" cinematic ultra detailed 4k")}?width=768&height=432&seed=${seed}&nologo=true&enhance=true`;
+}
+
+async function callClaude(system,user){
+  const res=await fetch("https://api.anthropic.com/v1/messages",{
+    method:"POST",
+    headers:{"Content-Type":"application/json"},
+    body:JSON.stringify({model:"claude-sonnet-4-20250514",max_tokens:1000,system,messages:[{role:"user",content:user}]})
+  });
+  const d=await res.json();
+  return d.content?.[0]?.text||"";
+}
+
+function delay(ms){return new Promise(r=>setTimeout(r,ms));}
+function preloadImg(url){return new Promise(res=>{const i=new Image();i.crossOrigin="anonymous";i.onload=res;i.onerror=res;i.src=url;setTimeout(res,5000);});}
+function loadImgEl(url){return new Promise(res=>{const i=new Image();i.crossOrigin="anonymous";i.onload=()=>res(i);i.onerror=()=>res(null);i.src=url;setTimeout(()=>res(null),6000);});}
+
+function App(){
+  const[step,setStep]=useState("topic");
+  const[topic,setTopic]=useState("");
+  const[lang,setLang]=useState("hi-IN");
+  const[progress,setProgress]=useState(0);
+  const[progressMsg,setProgressMsg]=useState("");
+  const[data,setData]=useState(null);
+  const[currentScene,setCurrentScene]=useState(0);
+  const[isPlaying,setIsPlaying]=useState(false);
+  const[copied,setCopied]=useState("");
+  const[error,setError]=useState("");
+  const[musicFile,setMusicFile]=useState(null);
+  const[musicUrl,setMusicUrl]=useState(null);
+  const[musicVolume,setMusicVolume]=useState(30);
+  const[exportState,setExportState]=useState("idle");
+  const[exportProgress,setExportProgress]=useState(0);
+  const[exportMsg,setExportMsg]=useState("");
+  const[hdVideoUrl,setHdVideoUrl]=useState(null);
+
+  const thumbRef=useRef(null);
+  const musicRef=useRef(null);
+  const musicInputRef=useRef(null);
+  const exportCanvasRef=useRef(null);
+  const chunksRef=useRef([]);
+
+  const meta=data?CAT_META[data.category]:CAT_META.motivation;
+
+  const generate=async()=>{
+    if(!topic.trim()){setError("Pehle topic likho!");return;}
+    setError("");
+    const hindiRange=/[\u0900-\u097F]/;
+    const detectedLang=hindiRange.test(topic)?"hi-IN":"en-US";
+    setLang(detectedLang);
+    const category=detectCategory(topic);
+    setStep("generating");setProgress(5);
+    setProgressMsg("Category detect: "+category+" "+CAT_META[category].emoji);
+    await delay(400);
+    setProgressMsg("AI script likh raha hai...");setProgress(15);
+    const isHindi=detectedLang==="hi-IN";
+    let parsed;
+    try{
+      const raw=await callClaude(
+        "You are an expert viral video script writer. Return ONLY valid JSON, no markdown fences, no explanation.",
+        `Create a 60-second ${category} YouTube Shorts script about: "${topic}"
+${isHindi?"Write everything in Hindi (Devanagari script).":"Write in English."}
+Return EXACTLY this JSON:
+{"title":"viral YouTube title max 60 chars","description":"2-3 line video description","hashtags":"#tag1 #tag2 #tag3 #tag4 #tag5 #tag6","scenes":[{"id":1,"duration":10,"narration":"spoken text","caption":"short bold caption","imagePrompt":"vivid cinematic image description ${category} style","transition":"fade"}]}
+Make exactly 6 scenes. Total=60 seconds. Make it VIRAL.`
+      );
+      const cleaned=raw.replace(/\`\`\`json|\`\`\`/g,"").trim();
+      parsed=JSON.parse(cleaned);
+    }catch(e){setError("Script error. Dobara try karo.");setStep("topic");return;}
+    setProgress(30);setProgressMsg("Script ready! Images generate ho rahi hain...");
+    const scenes=parsed.scenes.map((s,i)=>({...s,imageUrl:imgUrl(s.imagePrompt+" "+category,i*17+3),imageLoaded:false}));
+    for(let i=0;i<scenes.length;i++){
+      setProgressMsg(`Scene ${i+1}/6 image load ho rahi hai...`);
+      setProgress(30+Math.floor((i+1)/scenes.length*40));
+      await preloadImg(scenes[i].imageUrl);
+      scenes[i].imageLoaded=true;
+      await delay(200);
+    }
+    setProgress(75);setProgressMsg("Thumbnail ban raha hai...");
+    const thumbUrl=imgUrl(`${topic} ${category} YouTube thumbnail stunning cinematic`,777);
+    await preloadImg(thumbUrl);
+    setProgress(90);setProgressMsg("Sab ready kar raha hun...");await delay(400);
+    const finalData={title:parsed.title,description:parsed.description,hashtags:parsed.hashtags,scenes,category,thumbUrl,lang:detectedLang};
+    setData(finalData);setProgress(100);setProgressMsg("✅ Sab ready hai!");await delay(600);
+    setStep("preview");
+    setTimeout(()=>drawThumb(finalData),500);
+  };
+
+  const drawThumb=useCallback((d)=>{
+    const canvas=thumbRef.current;if(!canvas||!d)return;
+    const ctx=canvas.getContext("2d");canvas.width=1280;canvas.height=720;
+    const m=CAT_META[d.category];
+    const grad=ctx.createLinearGradient(0,0,1280,720);grad.addColorStop(0,m.bg);grad.addColorStop(1,"#000");
+    ctx.fillStyle=grad;ctx.fillRect(0,0,1280,720);
+    const img=new Image();img.crossOrigin="anonymous";
+    img.onload=()=>{ctx.globalAlpha=.45;ctx.drawImage(img,0,0,1280,720);ctx.globalAlpha=1;drawThumbText(ctx,d,m);};
+    img.onerror=()=>drawThumbText(ctx,d,m);img.src=d.thumbUrl;
+  },[]);
+
+  function drawThumbText(ctx,d,m){
+    const vig=ctx.createRadialGradient(640,360,100,640,360,720);
+    vig.addColorStop(0,"rgba(0,0,0,0)");vig.addColorStop(1,"rgba(0,0,0,.75)");
+    ctx.fillStyle=vig;ctx.fillRect(0,0,1280,720);
+    ctx.fillStyle=m.color;ctx.fillRect(0,0,1280,8);
+    ctx.font="120px serif";ctx.textAlign="left";ctx.fillText(m.emoji,60,200);
+    ctx.fillStyle="#fff";ctx.shadowColor="rgba(0,0,0,.9)";ctx.shadowBlur=25;
+    ctx.font="bold 72px Georgia,serif";ctx.textAlign="center";
+    const words=d.title.split(" ");let line="",y=360;
+    for(const w of words){const t=line+w+" ";if(ctx.measureText(t).width>1100&&line){ctx.fillText(line.trim(),640,y);line=w+" ";y+=85;}else line=t;}
+    ctx.fillText(line.trim(),640,y);
+    ctx.shadowBlur=0;ctx.fillStyle=m.color+"cc";ctx.fillRect(0,630,1280,90);
+    ctx.fillStyle="#fff";ctx.font="bold 36px sans-serif";ctx.textAlign="center";
+    ctx.fillText(d.hashtags.split(" ").slice(0,4).join("  "),640,685);
+  }
+
+  const speakFrom=useCallback((idx,scenes,langCode)=>{
+    if(!scenes?.[idx]){setIsPlaying(false);return;}
+    window.speechSynthesis.cancel();
+    const utt=new SpeechSynthesisUtterance(scenes[idx].narration);
+    utt.lang=langCode;utt.rate=.88;utt.pitch=1.05;utt.volume=.9;
+    utt.onend=()=>{
+      if(idx+1<scenes.length){setCurrentScene(idx+1);setTimeout(()=>speakFrom(idx+1,scenes,langCode),300);}
+      else{setIsPlaying(false);setCurrentScene(0);}
+    };
+    window.speechSynthesis.speak(utt);
+  },[]);
+
+  const togglePlay=()=>{
+    if(isPlaying){window.speechSynthesis.cancel();if(musicRef.current){musicRef.current.pause();musicRef.current.currentTime=0;}setIsPlaying(false);}
+    else{setIsPlaying(true);setCurrentScene(0);if(musicRef.current&&musicUrl){musicRef.current.volume=musicVolume/100;musicRef.current.play().catch(()=>{});}speakFrom(0,data.scenes,data.lang);}
+  };
+
+  useEffect(()=>{if(!isPlaying){window.speechSynthesis.cancel();if(musicRef.current){musicRef.current.pause();musicRef.current.currentTime=0;}}},[isPlaying]);
+  useEffect(()=>{if(musicRef.current)musicRef.current.volume=musicVolume/100;},[musicVolume]);
+
+  const handleMusicUpload=(e)=>{
+    const file=e.target.files[0];if(!file)return;
+    if(musicUrl)URL.revokeObjectURL(musicUrl);
+    setMusicFile({name:file.name,size:(file.size/1024/1024).toFixed(1)});
+    setMusicUrl(URL.createObjectURL(file));
+  };
+
+  const removeMusic=()=>{
+    if(musicRef.current){musicRef.current.pause();musicRef.current.src="";}
+    if(musicUrl)URL.revokeObjectURL(musicUrl);
+    setMusicFile(null);setMusicUrl(null);
+  };
+
+  // HD Export
+  const exportHD=async()=>{
+    if(!data||exportState==="rendering")return;
+    setExportState("rendering");setExportProgress(0);setHdVideoUrl(null);
+    const canvas=exportCanvasRef.current;if(!canvas){setExportState("idle");return;}
+    const W=1080,H=1920;canvas.width=W;canvas.height=H;
+    const ctx=canvas.getContext("2d");const m=CAT_META[data.category];
+    setExportMsg("Scene images load ho rahi hain...");
+    const imgs=[];
+    for(let i=0;i<data.scenes.length;i++){setExportProgress(Math.floor(i/data.scenes.length*20));imgs.push(await loadImgEl(data.scenes[i].imageUrl));}
+    setExportMsg("HD recording shuru...");
+    const FPS=30;const stream=canvas.captureStream(FPS);
+    if(musicRef.current&&musicUrl){
+      try{const ac=new AudioContext();const dest=ac.createMediaStreamDestination();const src=ac.createMediaElementSource(musicRef.current);src.connect(dest);src.connect(ac.destination);dest.stream.getAudioTracks().forEach(t=>stream.addTrack(t));musicRef.current.volume=musicVolume/100;musicRef.current.currentTime=0;musicRef.current.play().catch(()=>{});}catch(e){}
+    }
+    const mime=MediaRecorder.isTypeSupported("video/webm;codecs=vp9")?"video/webm;codecs=vp9":"video/webm";
+    chunksRef.current=[];
+    const rec=new MediaRecorder(stream,{mimeType:mime,videoBitsPerSecond:8000000});
+    rec.ondataavailable=e=>{if(e.data.size>0)chunksRef.current.push(e.data);};
+    rec.onstop=()=>{
+      const blob=new Blob(chunksRef.current,{type:mime});
+      setHdVideoUrl(URL.createObjectURL(blob));setExportState("done");setExportMsg("✅ HD Video ready!");setExportProgress(100);
+      if(musicRef.current)musicRef.current.pause();
+    };
+    rec.start(100);
+    const total=data.scenes.length;
+    for(let si=0;si<total;si++){
+      const scene=data.scenes[si];const frames=Math.floor((scene.duration||10)*FPS);const img=imgs[si];
+      setExportMsg(`Scene ${si+1}/${total} render ho rahi hai...`);
+      for(let f=0;f<frames;f++){
+        const p=f/frames;
+        ctx.fillStyle="#000";ctx.fillRect(0,0,W,H);
+        if(img){const sc=1+p*.04;const sw=W*sc,sh=H*sc;ctx.drawImage(img,(W-sw)/2,(H-sh)/2,sw,sh);}
+        const grad=ctx.createLinearGradient(0,0,0,H);grad.addColorStop(0,"rgba(0,0,0,.3)");grad.addColorStop(.8,"rgba(0,0,0,.7)");grad.addColorStop(1,"rgba(0,0,0,.92)");
+        ctx.fillStyle=grad;ctx.fillRect(0,0,W,H);
+        ctx.fillStyle=m.color;ctx.fillRect(0,0,W,10);
+        ctx.fillStyle=m.color+"99";ctx.fillRect(0,H-8,(si/total+p/total)*W,8);
+        ctx.font="bold 58px Georgia,serif";ctx.textAlign="center";ctx.fillStyle="#fff";ctx.shadowColor="rgba(0,0,0,.95)";ctx.shadowBlur=18;
+        wrapTxt(ctx,scene.caption||"",W/2,220,W-80,68);
+        ctx.font="42px Georgia,serif";ctx.fillStyle="rgba(255,255,230,.95)";ctx.shadowBlur=14;
+        wrapTxt(ctx,scene.narration||"",W/2,H-300,W-100,52);
+        ctx.shadowBlur=0;
+        if(f%5===0){setExportProgress(20+Math.floor(((si*frames+f)/(total*frames))*75));await new Promise(r=>setTimeout(r,1000/FPS));}
+      }
+    }
+    rec.stop();
+  };
+
+  function wrapTxt(ctx,text,x,y,maxW,lineH){
+    if(!text)return;const words=text.split(" ");let line="",cy=y;
+    for(const w of words){const t=line+w+" ";if(ctx.measureText(t).width>maxW&&line){ctx.fillText(line.trim(),x,cy);line=w+" ";cy+=lineH;}else line=t;}
+    if(line)ctx.fillText(line.trim(),x,cy);
+  }
+
+  const copy=(text,key)=>{navigator.clipboard.writeText(text);setCopied(key);setTimeout(()=>setCopied(""),1500);};
+  const downloadThumb=()=>{const c=thumbRef.current;if(!c)return;const a=document.createElement("a");a.download=`thumbnail-${Date.now()}.png`;a.href=c.toDataURL("image/png");a.click();};
+  const downloadHD=()=>{if(!hdVideoUrl)return;const a=document.createElement("a");a.href=hdVideoUrl;a.download=`reelmagic-hd-${Date.now()}.webm`;a.click();};
+  const downloadScene=(url,idx)=>{const a=document.createElement("a");a.href=url;a.download=`scene-${idx+1}.jpg`;a.target="_blank";a.click();};
+  const downloadAllScenes=()=>{data.scenes.forEach((s,i)=>setTimeout(()=>downloadScene(s.imageUrl,i),i*400));};
+  const reset=()=>{window.speechSynthesis.cancel();if(musicRef.current){musicRef.current.pause();musicRef.current.currentTime=0;}setStep("topic");setTopic("");setData(null);setCurrentScene(0);setIsPlaying(false);setProgress(0);setError("");setExportState("idle");setHdVideoUrl(null);};
+
+  const C=meta.color;
+
+  return React.createElement("div",{style:{minHeight:"100vh",background:"#080810",fontFamily:"Georgia,serif",color:"#f0eaff",overflowX:"hidden"}},
+    // HEADER
+    React.createElement("div",{style:{background:"linear-gradient(90deg,#0d0015,#050520,#0d1500)",borderBottom:"1px solid rgba(255,200,0,.2)",padding:"16px 20px",display:"flex",alignItems:"center",gap:12,position:"sticky",top:0,zIndex:200,backdropFilter:"blur(12px)"}},
+      React.createElement("div",{style:{width:42,height:42,background:`linear-gradient(135deg,${C},#000)`,borderRadius:10,display:"flex",alignItems:"center",justifyContent:"center",fontSize:20,animation:"float 3s ease-in-out infinite"}},"⚡"),
+      React.createElement("div",null,
+        React.createElement("div",{style:{fontFamily:"Cinzel,serif",fontSize:17,fontWeight:900,color:"#fff",letterSpacing:2}},"ReelMagic"),
+        React.createElement("div",{style:{fontSize:10,color:C,letterSpacing:3}},"AI VIDEO CREATOR • CLAUDE POWERED")
+      ),
+      step!=="topic"&&React.createElement("button",{onClick:reset,style:{marginLeft:"auto",background:"rgba(255,255,255,.08)",border:"1px solid rgba(255,255,255,.15)",color:"#ccc",borderRadius:8,padding:"8px 14px",cursor:"pointer",fontSize:13}},"↩ Naya")
+    ),
+    React.createElement("div",{style:{maxWidth:680,margin:"0 auto",padding:"28px 16px"}},
+
+      // TOPIC STEP
+      step==="topic"&&React.createElement("div",{style:{animation:"reveal .5s ease"}},
+        React.createElement("div",{style:{textAlign:"center",marginBottom:36,padding:"32px 20px",background:"radial-gradient(ellipse at center,rgba(255,150,0,.08) 0%,transparent 70%)",borderRadius:24}},
+          React.createElement("div",{style:{fontSize:64,marginBottom:12,animation:"float 3s ease-in-out infinite"}},"⚡"),
+          React.createElement("div",{style:{fontFamily:"Cinzel,serif",fontSize:32,fontWeight:900,color:"#fff",marginBottom:6,letterSpacing:3}},"ReelMagic"),
+          React.createElement("div",{style:{fontSize:13,color:C,letterSpacing:4,marginBottom:14}},"AI VIDEO CREATOR"),
+          React.createElement("div",{style:{fontSize:15,color:"#aaa",lineHeight:1.7}},"Sirf topic likho — baaki sab ",React.createElement("span",{style:{color:"#ff9900",fontWeight:"bold"}},"automatic"))
+        ),
+        React.createElement("div",{style:{display:"flex",gap:8,marginBottom:28,flexWrap:"wrap",justifyContent:"center"}},
+          ["🤖 AI Script","🖼️ AI Images","🎙️ Voice-over","🖼️ Thumbnail","#️⃣ Hashtags","⚡ Auto-detect"].map(f=>
+            React.createElement("div",{key:f,style:{background:"rgba(255,255,255,.06)",border:"1px solid rgba(255,255,255,.1)",borderRadius:20,padding:"6px 14px",fontSize:12,color:"#ccc"}},f)
+          )
+        ),
+        React.createElement("div",{style:{marginBottom:20}},
+          React.createElement("div",{style:{fontSize:13,color:"#ff9900",marginBottom:10,letterSpacing:1,fontWeight:"bold"}},"📝 VIDEO KA TOPIC / PROMPT"),
+          React.createElement("textarea",{value:topic,onChange:e=>{setTopic(e.target.value);setError("");},placeholder:"Kuch bhi likho, jaise:\n• Shiv Ji ke 108 naam ka mahatva\n• 5 success tips for students\n• Paneer butter masala recipe\n• Yoga ke fayde",rows:5,style:{width:"100%",background:"rgba(255,255,255,.06)",border:"1px solid rgba(255,255,255,.15)",borderRadius:16,color:"#fff",padding:"16px",fontSize:15,resize:"vertical",outline:"none",fontFamily:"inherit",lineHeight:1.7}})
+        ),
+        error&&React.createElement("div",{style:{background:"rgba(255,50,50,.12)",border:"1px solid rgba(255,80,80,.3)",borderRadius:10,padding:"12px 16px",color:"#ff9988",marginBottom:16,fontSize:14}},error),
+        React.createElement("div",{style:{marginBottom:24}},
+          React.createElement("div",{style:{fontSize:12,color:"#666",marginBottom:8}},"Quick examples:"),
+          React.createElement("div",{style:{display:"flex",gap:8,flexWrap:"wrap"}},
+            ["Hanuman Chalisa ka mahatva","Morning routine for success","Dal makhani recipe","Stock market tips","Yoga for beginners"].map(ex=>
+              React.createElement("button",{key:ex,onClick:()=>setTopic(ex),style:{background:"rgba(255,150,0,.08)",border:"1px solid rgba(255,150,0,.2)",color:"#ffaa44",borderRadius:20,padding:"6px 14px",cursor:"pointer",fontSize:12}},ex)
+            )
+          )
+        ),
+        React.createElement("button",{className:"btn-main",onClick:generate,style:{width:"100%",padding:"20px",background:"linear-gradient(135deg,#ff6b00,#ff0066,#9900ff)",border:"none",borderRadius:18,color:"#fff",fontSize:18,fontFamily:"Cinzel,serif",fontWeight:900,cursor:"pointer",letterSpacing:2,boxShadow:"0 0 40px rgba(255,100,0,.35)",animation:"glow 2s ease-in-out infinite"}},"⚡ VIDEO GENERATE KARO")
+      ),
+
+      // GENERATING STEP
+      step==="generating"&&React.createElement("div",{style:{textAlign:"center",padding:"60px 20px",animation:"reveal .4s ease"}},
+        React.createElement("div",{style:{fontSize:72,marginBottom:24,animation:"spin 3s linear infinite",display:"inline-block"}},"⚙️"),
+        React.createElement("div",{style:{fontFamily:"Cinzel,serif",fontSize:22,fontWeight:900,color:"#fff",marginBottom:8}},"AI Kaam Kar Raha Hai"),
+        React.createElement("div",{style:{fontSize:15,color:"#aaa",marginBottom:36,animation:"pulse 1.5s ease-in-out infinite"}},progressMsg),
+        React.createElement("div",{style:{width:"100%",height:16,background:"rgba(255,255,255,.07)",borderRadius:8,overflow:"hidden",marginBottom:10}},
+          React.createElement("div",{style:{height:"100%",width:`${progress}%`,background:"linear-gradient(90deg,#ff6b00,#ff0066,#9900ff)",borderRadius:8,transition:"width .6s ease",boxShadow:"0 0 12px rgba(255,100,0,.5)"}})
+        ),
+        React.createElement("div",{style:{color:"#ff9900",fontSize:16,fontWeight:"bold",fontFamily:"Cinzel,serif"}},progress+"%")
+      ),
+
+      // PREVIEW STEP
+      step==="preview"&&data&&React.createElement("div",{style:{animation:"reveal .5s ease"}},
+        // Category badge
+        React.createElement("div",{style:{textAlign:"center",marginBottom:20}},
+          React.createElement("span",{style:{background:`${C}22`,border:`1px solid ${C}44`,borderRadius:20,padding:"6px 18px",fontSize:13,color:C}},
+            CAT_META[data.category].emoji+" "+data.category.toUpperCase()+" • "+(data.lang==="hi-IN"?"हिंदी":"English")+" • 60 sec"
+          )
+        ),
+        // Title
+        React.createElement("div",{style:{background:`linear-gradient(135deg,${C}18,transparent)`,border:`1px solid ${C}33`,borderRadius:16,padding:18,marginBottom:18}},
+          React.createElement("div",{style:{fontSize:11,color:C,marginBottom:6,letterSpacing:2}},"VIDEO TITLE"),
+          React.createElement("div",{style:{fontSize:18,fontWeight:"bold",color:"#fff",lineHeight:1.4,marginBottom:12}},data.title),
+          React.createElement("div",{style:{fontSize:13,color:"#aaa",marginBottom:14,lineHeight:1.6}},data.description),
+          React.createElement("button",{onClick:()=>copy(data.title,"title"),style:{background:`${C}15`,border:`1px solid ${C}44`,color:C,borderRadius:8,padding:"8px 16px",cursor:"pointer",fontSize:13,fontWeight:"bold"}},copied==="title"?"✅ Copied!":"📋 Copy Title")
+        ),
+        // Thumbnail
+        React.createElement("div",{style:{marginBottom:18}},
+          React.createElement("div",{style:{fontSize:12,fontWeight:"bold",color:C,marginBottom:12,letterSpacing:2}},"🖼️ AI THUMBNAIL"),
+          React.createElement("canvas",{ref:thumbRef,style:{width:"100%",borderRadius:14,border:`1px solid ${C}33`,display:"block",marginBottom:10}}),
+          React.createElement("button",{onClick:downloadThumb,style:{width:"100%",padding:"12px",background:`${C}22`,border:`1px solid ${C}55`,borderRadius:12,color:"#fff",fontSize:14,fontWeight:"bold",cursor:"pointer"}},"⬇️ Thumbnail Download Karo (PNG)")
+        ),
+        // Music
+        React.createElement("div",{style:{background:musicFile?"rgba(0,200,120,.08)":"rgba(255,255,255,.04)",border:`1px solid ${musicFile?"rgba(0,200,120,.35)":"rgba(255,255,255,.1)"}`,borderRadius:16,padding:16,marginBottom:16}},
+          React.createElement("div",{style:{fontSize:12,color:"#00cc88",marginBottom:10,letterSpacing:2,fontWeight:"bold"}},"🎵 BACKGROUND MUSIC"),
+          musicUrl&&React.createElement("audio",{ref:musicRef,src:musicUrl,loop:true,preload:"auto",style:{display:"none"}}),
+          !musicFile?React.createElement("div",null,
+            React.createElement("div",{onClick:()=>musicInputRef.current?.click(),style:{border:"2px dashed rgba(255,255,255,.15)",borderRadius:12,padding:"18px 14px",textAlign:"center",cursor:"pointer"}},
+              React.createElement("div",{style:{fontSize:32,marginBottom:6}},"🎵"),
+              React.createElement("div",{style:{fontSize:14,color:"#aaa"}},"MP3 / MP4 song upload karo"),
+              React.createElement("div",{style:{fontSize:11,color:"#555"}},"Tap karke file select karo")
+            ),
+            React.createElement("button",{onClick:()=>musicInputRef.current?.click(),style:{width:"100%",marginTop:10,background:"rgba(0,200,120,.1)",border:"1px solid rgba(0,200,120,.3)",borderRadius:10,color:"#00cc88",padding:"10px",cursor:"pointer",fontSize:13,fontWeight:"bold"}},"+ Music File Choose Karo")
+          ):React.createElement("div",null,
+            React.createElement("div",{style:{display:"flex",alignItems:"center",gap:12,background:"rgba(0,200,120,.1)",borderRadius:10,padding:"10px 14px",marginBottom:12}},
+              React.createElement("div",{style:{fontSize:28}},"🎶"),
+              React.createElement("div",{style:{flex:1,minWidth:0}},
+                React.createElement("div",{style:{fontSize:13,color:"#fff",fontWeight:"bold",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}},musicFile.name),
+                React.createElement("div",{style:{fontSize:11,color:"#888"}},musicFile.size+" MB • Loop")
+              ),
+              React.createElement("button",{onClick:removeMusic,style:{background:"rgba(255,50,50,.2)",border:"1px solid rgba(255,50,50,.3)",color:"#ff8888",borderRadius:8,padding:"6px 10px",cursor:"pointer",fontSize:12}},"✕")
+            ),
+            React.createElement("div",null,
+              React.createElement("div",{style:{display:"flex",justifyContent:"space-between",marginBottom:6}},
+                React.createElement("span",{style:{fontSize:12,color:"#aaa"}},"🔊 Music Volume"),
+                React.createElement("span",{style:{fontSize:12,color:"#00cc88",fontWeight:"bold"}},musicVolume+"%")
+              ),
+              React.createElement("input",{type:"range",min:0,max:100,value:musicVolume,onChange:e=>setMusicVolume(Number(e.target.value))})
+            )
+          ),
+          React.createElement("input",{ref:musicInputRef,type:"file",accept:"audio/*,video/mp4,.mp3,.mp4,.m4a,.wav",style:{display:"none"},onChange:handleMusicUpload})
+        ),
+        // Play button
+        React.createElement("button",{onClick:togglePlay,className:"btn-main",style:{width:"100%",padding:"16px",background:isPlaying?"linear-gradient(135deg,#cc0000,#660000)":"linear-gradient(135deg,#006633,#003318)",border:"none",borderRadius:14,color:"#fff",fontSize:16,fontWeight:"bold",cursor:"pointer",marginBottom:18,boxShadow:isPlaying?"0 0 20px rgba(200,0,0,.3)":"0 0 20px rgba(0,180,80,.3)"}},
+          isPlaying?`⏹ Stop • Scene ${currentScene+1}/${data.scenes.length}`:musicFile?"▶️ Preview (Voice + Music 🎵)":"▶️ Preview Play Karo (Voice-over)"
+        ),
+        // Scenes
+        React.createElement("div",{style:{marginBottom:18}},
+          React.createElement("div",{style:{fontSize:12,fontWeight:"bold",color:C,marginBottom:12,letterSpacing:2}},`🎭 SCENES (${data.scenes.length})`),
+          data.scenes.map((scene,idx)=>
+            React.createElement("div",{key:scene.id,style:{background:currentScene===idx&&isPlaying?`${C}18`:"rgba(255,255,255,.04)",border:`1px solid ${currentScene===idx&&isPlaying?C:"rgba(255,255,255,.08)"}`,borderRadius:14,padding:14,marginBottom:10,transition:"all .3s"}},
+              React.createElement("div",{style:{display:"flex",gap:12}},
+                React.createElement("div",{style:{width:88,height:60,borderRadius:8,overflow:"hidden",flexShrink:0,background:"rgba(255,255,255,.05)",position:"relative"}},
+                  React.createElement("img",{src:scene.imageUrl,alt:"",style:{width:"100%",height:"100%",objectFit:"cover"},crossOrigin:"anonymous"}),
+                  currentScene===idx&&isPlaying&&React.createElement("div",{style:{position:"absolute",inset:0,background:"rgba(0,0,0,.5)",display:"flex",alignItems:"center",justifyContent:"center",fontSize:18}},"🔊")
+                ),
+                React.createElement("div",{style:{flex:1,minWidth:0}},
+                  React.createElement("div",{style:{fontSize:11,color:C,marginBottom:4}},`SCENE ${scene.id} • ${scene.duration}s`),
+                  React.createElement("div",{style:{fontSize:13,color:"#ddd",lineHeight:1.5,marginBottom:6}},scene.narration),
+                  React.createElement("div",{style:{fontSize:11,color:"#888",background:"rgba(255,255,255,.05)",borderRadius:6,padding:"3px 8px",display:"inline-block"}},"📝 "+scene.caption)
+                )
+              ),
+              React.createElement("button",{onClick:()=>downloadScene(scene.imageUrl,idx),style:{marginTop:8,background:"transparent",border:"1px solid rgba(255,255,255,.1)",borderRadius:6,color:"#888",padding:"4px 10px",cursor:"pointer",fontSize:11}},"⬇️ Image Download")
+            )
+          )
+        ),
+        // Download all
+        React.createElement("button",{onClick:downloadAllScenes,style:{width:"100%",padding:"14px",background:"linear-gradient(135deg,#220044,#001133)",border:`1px solid ${C}44`,borderRadius:14,color:"#fff",fontSize:14,fontWeight:"bold",cursor:"pointer",marginBottom:14}},"🖼️ Saari Scene Images Download Karo"),
+        // HD Export
+        React.createElement("canvas",{ref:exportCanvasRef,style:{display:"none"}}),
+        React.createElement("div",{style:{background:exportState==="done"?"rgba(0,200,120,.1)":"rgba(255,200,0,.07)",border:`1px solid ${exportState==="done"?"rgba(0,200,120,.4)":"rgba(255,200,0,.25)"}`,borderRadius:16,padding:18,marginBottom:14}},
+          React.createElement("div",{style:{fontSize:12,color:"#ffcc00",marginBottom:10,letterSpacing:2,fontWeight:"bold"}},"🎬 HD VIDEO EXPORT (1080p)"),
+          exportState==="idle"&&React.createElement("div",null,
+            React.createElement("div",{style:{fontSize:13,color:"#aaa",marginBottom:14,lineHeight:1.7}},
+              "✨ Real HD 1080×1920 video browser mein! • 8 Mbps • Ken Burns effect",
+              musicFile&&React.createElement("span",null," • 🎵 Music included!")
+            ),
+            React.createElement("button",{onClick:exportHD,style:{width:"100%",padding:"15px",background:"linear-gradient(135deg,#cc8800,#664400)",border:"none",borderRadius:12,color:"#fff",fontSize:15,fontWeight:"bold",cursor:"pointer"}},"⚡ HD Video Export Karo (1080p)")
+          ),
+          exportState==="rendering"&&React.createElement("div",null,
+            React.createElement("div",{style:{fontSize:14,color:"#ffcc00",marginBottom:10,animation:"pulse 1s infinite"}},"🎬 "+exportMsg),
+            React.createElement("div",{style:{width:"100%",height:14,background:"rgba(255,255,255,.08)",borderRadius:7,overflow:"hidden",marginBottom:8}},
+              React.createElement("div",{style:{height:"100%",width:`${exportProgress}%`,background:"linear-gradient(90deg,#ffcc00,#ff6600)",borderRadius:7,transition:"width .3s ease"}})
+            ),
+            React.createElement("div",{style:{fontSize:13,color:"#ffaa00",fontWeight:"bold"}},exportProgress+"% complete"),
+            React.createElement("div",{style:{fontSize:11,color:"#666",marginTop:6}},"⚠️ Page band mat karo...")
+          ),
+          exportState==="done"&&hdVideoUrl&&React.createElement("div",null,
+            React.createElement("div",{style:{fontSize:14,color:"#00cc88",marginBottom:14,fontWeight:"bold"}},"✅ HD Video ready hai!"),
+            React.createElement("video",{src:hdVideoUrl,controls:true,style:{width:"100%",borderRadius:10,border:"1px solid rgba(0,200,120,.3)",marginBottom:12,maxHeight:300}}),
+            React.createElement("button",{onClick:downloadHD,style:{width:"100%",padding:"14px",background:"linear-gradient(135deg,#006633,#003318)",border:"none",borderRadius:12,color:"#fff",fontSize:15,fontWeight:"bold",cursor:"pointer",marginBottom:8}},"⬇️ HD Video Download Karo (.webm)"),
+            React.createElement("button",{onClick:()=>{setExportState("idle");setHdVideoUrl(null);},style:{width:"100%",padding:"10px",background:"rgba(255,255,255,.05)",border:"1px solid rgba(255,255,255,.1)",borderRadius:10,color:"#888",fontSize:13,cursor:"pointer"}},"🔄 Dobara Export Karo")
+          )
+        ),
+        // Hashtags
+        React.createElement("div",{style:{background:"rgba(100,100,255,.08)",border:"1px solid rgba(120,120,255,.25)",borderRadius:14,padding:16,marginBottom:14}},
+          React.createElement("div",{style:{fontSize:11,color:"#8888ff",marginBottom:8,letterSpacing:2}},"HASHTAGS"),
+          React.createElement("div",{style:{fontSize:13,color:"#ccc",lineHeight:2,marginBottom:10}},data.hashtags),
+          React.createElement("button",{onClick:()=>copy(data.hashtags,"tags"),style:{background:"#8888ff15",border:"1px solid #8888ff44",color:"#8888ff",borderRadius:8,padding:"8px 16px",cursor:"pointer",fontSize:13,fontWeight:"bold"}},copied==="tags"?"✅ Copied!":"📋 Copy Hashtags")
+        ),
+        // Description
+        React.createElement("div",{style:{background:"rgba(0,200,100,.07)",border:"1px solid rgba(0,200,100,.2)",borderRadius:14,padding:16,marginBottom:24}},
+          React.createElement("div",{style:{fontSize:11,color:"#00cc88",marginBottom:8,letterSpacing:2}},"VIDEO DESCRIPTION"),
+          React.createElement("div",{style:{fontSize:13,color:"#ccc",lineHeight:1.7,marginBottom:10}},data.description),
+          React.createElement("button",{onClick:()=>copy(data.description,"desc"),style:{background:"#00cc8815",border:"1px solid #00cc8844",color:"#00cc88",borderRadius:8,padding:"8px 16px",cursor:"pointer",fontSize:13,fontWeight:"bold"}},copied==="desc"?"✅ Copied!":"📋 Copy Description")
+        ),
+        React.createElement("button",{onClick:reset,style:{width:"100%",padding:"14px",background:"rgba(255,255,255,.05)",border:"1px solid rgba(255,255,255,.12)",borderRadius:14,color:"#ccc",fontSize:15,cursor:"pointer"}},"🔄 Naya Video Banao")
+      )
+    )
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(React.createElement(App));
+</script>
+</body>
+</html>
